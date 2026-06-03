@@ -341,6 +341,14 @@ const INPUT_STATE_INITIAL   = 0;
 const INPUT_STATE_CHARGING  = 1;
 const INPUT_STATE_REPEATING = 2;
 
+function getVisualFallOffset(state) {
+  if (!state || !state.currentPiece || state.isGameOver) return 0;
+  const { grid, currentPiece } = state;
+  const { shape, position: pos } = currentPiece;
+  if (!canGridFitShape(grid, shape, pos.x, pos.y + 1)) return 0;
+  return Math.min(state.gravity.progress / GRAVITY_THRESH, 0.98);
+}
+
 // ── Lógica pura del juego (sin dependencia de Phaser) ─────────
 
 function getRandomIndex(n) { return Math.floor(Math.random() * n); }
@@ -758,17 +766,8 @@ class TetrisScene extends Phaser.Scene {
 
     this._drawLiquidAnimation(g, world);
 
-    g.lineStyle(2, world.glow, 0.45);
+    g.lineStyle(2, world.glow, 0.55);
     g.strokeRect(1, 1, GRID_PX_W - 2, GRID_PX_H - 2);
-
-    // Grid sutil
-    g.lineStyle(1, world.grid, 0.45);
-    for (let c = 0; c <= GRID_COLS; c++) {
-      g.lineBetween(c * BLOCK_SIZE, 0, c * BLOCK_SIZE, GRID_PX_H);
-    }
-    for (let r = 0; r <= GRID_ROWS; r++) {
-      g.lineBetween(0, r * BLOCK_SIZE, GRID_PX_W, r * BLOCK_SIZE);
-    }
   }
 
   _drawLiquidAnimation(g, world) {
@@ -858,8 +857,10 @@ class TetrisScene extends Phaser.Scene {
         if (!shape[i][j]) continue;
         const px = (pos.x + j) * BLOCK_SIZE;
         const py = (ghostY + i) * BLOCK_SIZE;
-        g.lineStyle(1, getCurrentBlockColor(), 0.35);
-        g.strokeRect(px + 2, py + 2, BLOCK_SIZE - 3, BLOCK_SIZE - 3);
+        g.fillStyle(getCurrentBlockColor(), 0.12);
+        g.fillRoundedRect(px + 5, py + 5, BLOCK_SIZE - 10, BLOCK_SIZE - 10, 7);
+        g.lineStyle(1, getCurrentBlockColor(), 0.28);
+        g.strokeRoundedRect(px + 5, py + 5, BLOCK_SIZE - 10, BLOCK_SIZE - 10, 7);
       }
     }
   }
@@ -869,46 +870,51 @@ class TetrisScene extends Phaser.Scene {
     g.clear();
     const { currentPiece } = this.gameState;
     const { shape, position: pos } = currentPiece;
+    const fallOffset = getVisualFallOffset(this.gameState);
+    const world = getCurrentWorldStyle();
+    const t = this.time.now * 0.001 * world.motion;
+    const fluidSway = Math.sin(t * 2.2 + pos.y * 0.35) * Math.min(2.2, 0.55 + world.motion * 0.8);
 
     for (let i = 0; i < shape.length; i++) {
       for (let j = 0; j < shape[0].length; j++) {
         if (shape[i][j]) {
-          this._drawBlock(g, pos.x + j, pos.y + i, getCurrentBlockColor(), true);
+          const px = (pos.x + j) * BLOCK_SIZE + fluidSway;
+          const py = (pos.y + i + fallOffset) * BLOCK_SIZE;
+          this._drawBlockAt(g, px, py, getCurrentBlockColor(), true);
         }
       }
     }
   }
 
-  // Dibuja un bloque individual con efecto de brillo
   _drawBlock(g, col, row, color, glow = false) {
-    const x = col * BLOCK_SIZE;
-    const y = row * BLOCK_SIZE;
+    this._drawBlockAt(g, col * BLOCK_SIZE, row * BLOCK_SIZE, color, glow);
+  }
+
+  // Dibuja cada modulo como un objeto suavizado dentro del fluido.
+  _drawBlockAt(g, x, y, color, glow = false) {
     const pad = 1;
     const s = BLOCK_SIZE - pad * 2;
 
-    // Sombra interna oscura
-    g.fillStyle(0x000000, 0.4);
-    g.fillRect(x + pad, y + pad, s, s);
+    g.fillStyle(0x000000, 0.18);
+    g.fillRoundedRect(x + pad + 1, y + pad + 2, s, s, 6);
 
-    // Relleno principal
     g.fillStyle(color, 1);
-    g.fillRect(x + pad + 1, y + pad + 1, s - 2, s - 2);
+    g.fillRoundedRect(x + pad, y + pad, s, s, 5);
 
-    // Reflejo top (highlight)
-    g.fillStyle(0xffffff, 0.25);
-    g.fillRect(x + pad + 1, y + pad + 1, s - 2, Math.floor(s * 0.3));
+    g.fillStyle(0xffffff, 0.16);
+    g.fillRoundedRect(x + pad + 4, y + pad + 4, s - 8, Math.floor(s * 0.22), 5);
 
-    // Borde brillante en live piece
     if (glow) {
-      g.lineStyle(1, color, 0.9);
-      g.strokeRect(x + pad, y + pad, s, s);
+      const world = getCurrentWorldStyle();
+      g.lineStyle(1, world.shine, 0.38);
+      g.strokeRoundedRect(x + pad, y + pad, s, s, 5);
     }
 
     if (currentMaterialPulse > 0) {
       g.fillStyle(0xffffff, currentMaterialPulse * 0.12);
-      g.fillRect(x + pad + 1, y + pad + 1, s - 2, s - 2);
+      g.fillRoundedRect(x + pad + 1, y + pad + 1, s - 2, s - 2, 5);
       g.lineStyle(2, color, currentMaterialPulse * 0.75);
-      g.strokeRect(x + pad, y + pad, s, s);
+      g.strokeRoundedRect(x + pad, y + pad, s, s, 5);
     }
   }
 
@@ -1339,13 +1345,14 @@ const game = new Phaser.Game(config);
       });
     }
 
-    // Posición: junto al botón
+    // Posición: hacia el panel de materiales, sin invadir el tablero.
     const rect = btn.getBoundingClientRect();
     const tW   = 264;
-    let left = rect.left - tW - 12;
+    const vw = window.innerWidth;
+    let left = Math.min(vw - tW - 8, rect.right + 14);
+    if (left < rect.left) left = Math.max(rect.left, vw - tW - 8);
     let top  = rect.top  + window.scrollY;
 
-    if (left < 8) left = rect.right + 12;
     const vh = window.innerHeight;
     if (top + 380 > vh + window.scrollY) top = Math.max(8, vh + window.scrollY - 390);
 
@@ -1428,12 +1435,10 @@ const game = new Phaser.Game(config);
       wtMatList.appendChild(div);
     });
 
-    // Posición: a la derecha del botón
+    // Posición: dentro de la columna de mundos, para no tapar el tablero.
     const rect = btn.getBoundingClientRect();
-    let left = rect.right + 12;
-    let top  = rect.top  + window.scrollY;
-    const vw = window.innerWidth;
-    if (left + 265 > vw - 8) left = rect.left - 265 - 12;
+    let left = Math.max(8, rect.left);
+    let top  = rect.bottom + window.scrollY + 8;
     const vh = window.innerHeight;
     if (top + 420 > vh + window.scrollY) top = Math.max(8, vh + window.scrollY - 430);
     tooltip.style.left = left + 'px';
@@ -1458,3 +1463,4 @@ const game = new Phaser.Game(config);
   tooltip.addEventListener('mouseenter', () => clearTimeout(hideTimer));
   tooltip.addEventListener('mouseleave', hideTooltip);
 })();
+
